@@ -1,0 +1,6 @@
+/bin/
+/logs/
+/dist/
+/.build/
+.DS_Store
+selfIdentity.plist
