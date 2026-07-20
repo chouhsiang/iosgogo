@@ -48,9 +48,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         true
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        stopAPI()
+    }
+
     private func buildWindow() {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 380),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 460),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -73,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         versionLabel.textColor = .secondaryLabelColor
         versionLabel.alignment = .center
 
-        statusLabel = NSTextField(labelWithString: "正在檢查服務狀態…")
+        statusLabel = NSTextField(labelWithString: "請按「啟動」開始服務")
         statusLabel.font = .systemFont(ofSize: 13)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.alignment = .center
@@ -93,12 +97,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         developerModeButton.bezelStyle = .rounded
 
         let developerModeHint = NSTextField(
-            wrappingLabelWithString: "首次使用前，請先開啟 iPhone 的開發者模式，才能正常模擬定位。"
+            wrappingLabelWithString: """
+            首次使用前，請在 iPhone 開啟「開發者模式」（iOS 16 以上）：
+
+            1. 用 USB 連接這台 Mac，解鎖 iPhone 並點「信任」
+            2. 可先按下方按鈕，由 Mac 送出開啟指令（手機可能會重新啟動）
+            3. 或手動前往：設定 → 隱私權與安全性 → 開發者模式 → 開啟
+            4. 依提示重新啟動後，解鎖 iPhone 並確認開啟
+
+            完成後，再按「啟動」開始模擬定位。
+            """
         )
-        developerModeHint.font = .systemFont(ofSize: 12)
+        developerModeHint.font = .systemFont(ofSize: 11)
         developerModeHint.textColor = .secondaryLabelColor
-        developerModeHint.alignment = .center
-        developerModeHint.maximumNumberOfLines = 2
+        developerModeHint.alignment = .left
+        developerModeHint.maximumNumberOfLines = 0
 
         let buttons = NSStackView(views: [startButton, stopButton])
         buttons.orientation = .horizontal
@@ -133,7 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             startButton.widthAnchor.constraint(equalToConstant: 119),
             stopButton.widthAnchor.constraint(equalToConstant: 119),
             developerModeButton.widthAnchor.constraint(equalToConstant: 250),
-            developerModeHint.widthAnchor.constraint(equalToConstant: 280),
+            developerModeHint.widthAnchor.constraint(equalToConstant: 320),
         ])
         window.makeKeyAndOrderFront(nil)
     }
@@ -179,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.stopAPI()
             DispatchQueue.main.async {
-                self.setBusy(false, message: "服務已停用")
+                self.setBusy(false, message: "請按「啟動」開始服務")
                 self.applyRunningState(false)
             }
         }
@@ -192,9 +205,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         confirmation.alertStyle = .informational
         confirmation.messageText = "開啟 iPhone 開發者模式"
         confirmation.informativeText = """
-        初次使用請先用 USB 線將 iPhone 接到這台 Mac，解鎖手機，並在手機上選擇「信任」此電腦。
+        開發者模式是 iOS 16 以上模擬定位的必要設定。
 
-        執行過程中 iPhone 可能會重新啟動。重新啟動後，請依手機畫面完成確認。
+        【用 Mac 開啟（建議首次使用）】
+        1. 用 USB 線連接 iPhone 與這台 Mac
+        2. 解鎖 iPhone，並在彈出視窗點「信任」
+        3. 按「繼續」後，Mac 會送出開啟指令
+        4. iPhone 可能會重新啟動；重開後請解鎖，並依畫面確認開啟開發者模式
+
+        【手動在 iPhone 開啟】
+        設定 → 隱私權與安全性 → 開發者模式 → 開啟 → 重新啟動 → 確認開啟
         """
         confirmation.addButton(withTitle: "繼續")
         confirmation.addButton(withTitle: "取消")
@@ -217,7 +237,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.applyRunningState(serviceRunning)
                     self.showInformation(
                         title: "已送出開發者模式指令",
-                        message: "請留意 iPhone 畫面。若手機重新啟動，請解鎖後依提示確認開啟開發者模式。"
+                        message: """
+                        請留意 iPhone 畫面。
+
+                        若手機重新啟動，請解鎖後依提示確認開啟開發者模式。
+                        也可到「設定 → 隱私權與安全性 → 開發者模式」手動確認是否已開啟。
+
+                        完成後，回到本程式按「啟動」。
+                        """
                     )
                 }
             } catch {
@@ -246,7 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 self.statusLabel.stringValue = running
                     ? "服務運行中 · http://127.0.0.1:8964"
-                    : "服務尚未啟動"
+                    : "請按「啟動」開始服務"
                 self.applyRunningState(running)
             }
         }
@@ -334,18 +361,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func stopAPI() {
         if let process = apiProcess, process.isRunning {
-            process.terminate()
-            for _ in 0..<20 where process.isRunning {
-                Thread.sleep(forTimeInterval: 0.1)
-            }
-            if process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-            }
+            terminateProcess(process.processIdentifier)
         } else if let pid = readPID(apiPIDURL) {
-            kill(pid, SIGTERM)
+            terminateProcess(pid)
         }
         apiProcess = nil
         try? FileManager.default.removeItem(at: apiPIDURL)
+    }
+
+    private func terminateProcess(_ pid: pid_t) {
+        kill(pid, SIGTERM)
+        for _ in 0..<30 {
+            if kill(pid, 0) != 0 {
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        kill(pid, SIGKILL)
     }
 
     private func readPID(_ url: URL) -> pid_t? {

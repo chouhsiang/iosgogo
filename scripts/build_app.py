@@ -157,7 +157,7 @@ def zip_app(app: Path) -> Path:
     return archive
 
 
-def notarize_app(app: Path, profile: str) -> None:
+def notarize_app(app: Path, profile: str) -> Path:
     archive = zip_app(app)
     print(f"提交公證：{archive.name}")
     run(
@@ -171,7 +171,13 @@ def notarize_app(app: Path, profile: str) -> None:
     )
     run("xcrun", "stapler", "staple", app)
     run("xcrun", "stapler", "validate", app)
-    print("公證完成")
+    # 公證 ticket 釘在 .app 後，必須重新打包 zip 再發佈
+    release = app.parent / f"{app.stem}-release.zip"
+    if release.exists():
+        release.unlink()
+    run("ditto", "-c", "-k", "--keepParent", app, release)
+    print(f"公證完成，發佈檔：{release}")
+    return release
 
 
 def build(clean: bool, sign_identity: str | None = None, notarize_profile: str | None = None) -> Path:
@@ -205,12 +211,15 @@ def build(clean: bool, sign_identity: str | None = None, notarize_profile: str |
     write_info_plist(app / "Contents/Info.plist")
 
     print("編譯原生 Swift GUI…")
+    swift_target = f"{architecture}-apple-macos13.0"
     run(
         "xcrun",
         "swiftc",
         ROOT / "macos/IOSGoGoApp.swift",
         "-o",
         macos_dir / EXECUTABLE_NAME,
+        "-target",
+        swift_target,
         "-framework",
         "Cocoa",
     )
