@@ -19,6 +19,8 @@ APP_NAME = "iosgogo"
 EXECUTABLE_NAME = "iosgogo"
 ICON_DIR = ROOT / "assets"
 ICON_FALLBACK = ROOT.parent / "ios-fake-gps" / "assets"
+DEFAULT_SIGN_IDENTITY = "Developer ID Application: HSIANG Chou (S359P57HZ5)"
+DEFAULT_NOTARY_PROFILE = "iosgogo-notary"
 
 
 def run(*args: str | Path, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
@@ -53,7 +55,23 @@ def write_info_plist(destination: Path) -> None:
         plistlib.dump(info, file)
 
 
+def prepare_icons() -> None:
+    mask_script = ROOT / "scripts/mask_app_icon.py"
+    if not mask_script.exists():
+        return
+
+    venv_python = BUILD_DIR / "icon-venv/bin/python3"
+    if not venv_python.exists():
+        print("建立 icon 處理環境…")
+        run(sys.executable, "-m", "venv", BUILD_DIR / "icon-venv")
+        run(venv_python, "-m", "pip", "install", "-q", "Pillow")
+
+    run(venv_python, mask_script)
+
+
 def copy_icon(resources_dir: Path) -> None:
+    prepare_icons()
+
     icns_source = ICON_DIR / "AppIcon.icns"
     if not icns_source.exists():
         icns_source = ICON_FALLBACK / "AppIcon.icns"
@@ -109,7 +127,54 @@ def build_binaries(bin_dir: Path, architecture: str) -> None:
         raise RuntimeError("go-ios 安裝失敗，找不到 bin/ios")
 
 
-def build(clean: bool) -> Path:
+def sign_app(app: Path, identity: str) -> None:
+    print(f"使用 Developer ID 簽名：{identity}")
+    targets = [
+        app / "Contents/Resources/bin/iosgogo",
+        app / "Contents/Resources/bin/ios",
+        app / "Contents/MacOS" / EXECUTABLE_NAME,
+        app,
+    ]
+    for target in targets:
+        run(
+            "codesign",
+            "--force",
+            "--options",
+            "runtime",
+            "--timestamp",
+            "--sign",
+            identity,
+            target,
+        )
+    run("codesign", "--verify", "--deep", "--strict", "--verbose=2", app)
+
+
+def zip_app(app: Path) -> Path:
+    archive = app.with_suffix(".zip")
+    if archive.exists():
+        archive.unlink()
+    run("ditto", "-c", "-k", "--keepParent", app, archive)
+    return archive
+
+
+def notarize_app(app: Path, profile: str) -> None:
+    archive = zip_app(app)
+    print(f"提交公證：{archive.name}")
+    run(
+        "xcrun",
+        "notarytool",
+        "submit",
+        archive,
+        "--keychain-profile",
+        profile,
+        "--wait",
+    )
+    run("xcrun", "stapler", "staple", app)
+    run("xcrun", "stapler", "validate", app)
+    print("公證完成")
+
+
+def build(clean: bool, sign_identity: str | None = None, notarize_profile: str | None = None) -> Path:
     if sys.platform != "darwin":
         raise SystemExit("此建置腳本僅支援 macOS")
 
@@ -150,8 +215,17 @@ def build(clean: bool) -> Path:
         "Cocoa",
     )
 
-    print("進行 ad-hoc code signing…")
-    run("codesign", "--force", "--deep", "--sign", "-", app)
+    if sign_identity:
+        sign_app(app, sign_identity)
+    else:
+        print("進行 ad-hoc code signing…")
+        run("codesign", "--force", "--deep", "--sign", "-", app)
+
+    if notarize_profile:
+        if not sign_identity:
+            raise SystemExit("公證前必須先使用 Developer ID 簽名（--sign）")
+        notarize_app(app, notarize_profile)
+
     print(f"\n完成：{app}")
     print(f"架構：{architecture}（產出的 APP 僅適用相同 CPU 架構）")
     return app
@@ -160,8 +234,22 @@ def build(clean: bool) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--clean", action="store_true", help="清除下載與建置快取")
+    parser.add_argument(
+        "--sign",
+        nargs="?",
+        const=DEFAULT_SIGN_IDENTITY,
+        default=None,
+        help="使用 Developer ID 簽名（可選擇性指定憑證名稱）",
+    )
+    parser.add_argument(
+        "--notarize",
+        nargs="?",
+        const=DEFAULT_NOTARY_PROFILE,
+        default=None,
+        help="簽名後提交公證並 staple（需先設定 notarytool keychain profile）",
+    )
     args = parser.parse_args()
-    build(args.clean)
+    build(args.clean, sign_identity=args.sign, notarize_profile=args.notarize)
 
 
 if __name__ == "__main__":
